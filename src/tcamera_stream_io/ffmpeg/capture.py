@@ -1,0 +1,127 @@
+"""FFmpeg capture via PyAV, with optional strict NVIDIA hardware decoding."""
+import logging
+from urllib.parse import urlsplit
+
+import cv2
+import numpy as np
+from numpy.typing import NDArray
+
+from ..base import CaptureReader
+
+logger = logging.getLogger(__name__)
+
+
+class FFmpegCapture(CaptureReader[NDArray[np.uint8]]):
+    """Open RTSP or a video file, returning owned, writable BGR frames in RAM."""
+
+    def __init__(self, source: str, *, nvdec: bool = False) -> None:
+        import av
+        from av.codec.hwaccel import HWAccel
+        super().__init__()
+
+        scheme = urlsplit(source).scheme.lower()
+        self._seekable = scheme in ("", "file")
+        self._error = av.FFmpegError
+        self._nvdec = nvdec
+        self._container = None
+        self._frames = None
+        self._frame = self._pending = None
+        options = {"rtsp_transport": "tcp"} if scheme in ("rtsp", "rtsps") else None
+        # Do not reuse PyTorch's primary CUDA context with different context flags.
+        hwaccel = HWAccel(
+            "cuda", allow_software_fallback=False, options={"primary_ctx": "0"}, is_hw_owned=True,
+        ) if nvdec else None
+        try:
+            self._container = av.open(source, options=options, timeout=(10.0, 10.0), hwaccel=hwaccel)
+            if not self._container.streams.video:
+                raise RuntimeError("no video stream")
+            self._stream = self._container.streams.video[0]
+            codec = self._stream.codec_context
+            if nvdec and (codec.name not in ("h264", "hevc") or not codec.is_hwaccel):
+                raise RuntimeError("NVDEC requires CUDA decoding of H.264 or HEVC")
+            self._frames = self._container.decode(self._stream)
+            if not self.grab():
+                raise RuntimeError("no decoded video frame")
+            # Verify format conversion too, and retain the first frame for the caller.
+            ok, self._pending = self.retrieve()
+            if not ok:
+                raise RuntimeError("cannot convert the first frame to BGR")
+        except av.FFmpegError as exc:
+            self.release()
+            raise RuntimeError(f"FFmpeg could not open the input ({type(exc).__name__})") from None
+        except Exception:
+            self.release()
+            raise
+
+    def isOpened(self) -> bool:
+        return self._container is not None
+
+    def grab(self) -> bool:
+        if self._frames is None:
+            return False
+        if self._pending is not None:
+            self._frame, self._pending = self._pending, None
+            return True
+        self._frame = None
+        try:
+            frame = next(self._frames, None)
+        except self._error as exc:
+            logger.warning("FFmpeg decode failed (%s)", type(exc).__name__)
+            self.release()
+            return False
+        if frame is None:
+            return False
+        if self._nvdec and frame.format.name != "cuda":
+            logger.error("FFmpeg NVDEC refused a software-decoded frame")
+            self.release()
+            return False
+        self._frame = frame
+        self._width, self._height = frame.width, frame.height
+        self._fps = float(self._stream.average_rate or 0)
+        time_base = frame.time_base or self._stream.time_base
+        self._pos_ms = float(frame.pts * time_base * 1000) if frame.pts is not None and time_base else 0.0
+        return True
+
+    def retrieve(self) -> tuple[bool, NDArray[np.uint8] | None]:
+        if self._frame is None:
+            return False, None
+        if isinstance(self._frame, np.ndarray):
+            return True, self._frame
+        try:
+            return True, np.ascontiguousarray(self._frame.to_ndarray(format="bgr24"))
+        except self._error as exc:
+            logger.warning("FFmpeg BGR conversion failed (%s)", type(exc).__name__)
+            self.release()
+            return False, None
+
+    def set(self, prop: int, value: float) -> bool:
+        if prop != cv2.CAP_PROP_POS_FRAMES or value != 0 or self._container is None or not self._seekable:
+            return False
+        self._frames = self._frame = self._pending = None
+        try:
+            self._container.seek(self._stream.start_time or 0, stream=self._stream)
+        except self._error as exc:
+            logger.warning("FFmpeg rewind failed (%s)", type(exc).__name__)
+            self.release()
+            return False
+        self._pos_ms = 0.0
+        self._frames = self._container.decode(self._stream)
+        return True
+
+    def release(self) -> None:
+        self._frames = self._frame = self._pending = None
+        if self._container is not None:
+            container, self._container = self._container, None
+            container.close()
+
+
+def open_capture(source: str, *, nvdec: bool = False) -> FFmpegCapture | None:
+    try:
+        return FFmpegCapture(source, nvdec=nvdec)
+    except ImportError:
+        logger.error("FFmpeg capture requires PyAV: install tcamera-stream-io[ffmpeg]")
+    except (OSError, RuntimeError, ValueError) as exc:
+        # FFmpeg errors may contain the input URL and its credentials.
+        mode = "ffmpeg_nvdec" if nvdec else "ffmpeg"
+        logger.error("Cannot open %s capture (%s)", mode, type(exc).__name__)
+    return None
