@@ -103,7 +103,7 @@ class DeepStreamCapture(CaptureReader[NDArray[np.uint8] | NvmmFrame]):
     @staticmethod
     def _select_decoder(_decode, _pad, _caps, factory):
         # GstAutoplugSelectResult: TRY=0, SKIP=2; no introspected enum in Gst.
-        if "Decoder" in factory.get_klass() and factory.get_name() != "nvv4l2decoder":
+        if "Decoder" in (factory.get_metadata("klass") or "") and factory.get_name() != "nvv4l2decoder":
             return 2
         return 0
 

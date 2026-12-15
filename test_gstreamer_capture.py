@@ -38,3 +38,16 @@ def test_decodes_h264_file(tmp_path, monkeypatch):
         assert ok and frame.shape == (240, 320, 3)
         n += 1
     assert n == 10 and not cap.isOpened()
+
+def test_deepstream_decoder_selection_uses_portable_factory_api():
+    gi = pytest.importorskip("gi")
+    gi.require_version("Gst", "1.0")
+    from gi.repository import Gst
+    from tcamera_stream_io import DeepStreamCapture
+
+    Gst.init(None)
+    sw = Gst.ElementFactory.find("avdec_h264")
+    if sw is None:
+        pytest.skip("avdec_h264 not installed")
+    assert DeepStreamCapture._select_decoder(None, None, None, sw) == 2  # software decoder skipped
+    assert DeepStreamCapture._select_decoder(None, None, None, Gst.ElementFactory.find("h264parse")) == 0
