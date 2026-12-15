@@ -30,20 +30,24 @@ class GstCapture(CaptureReader[NDArray[np.uint8]]):
         super().__init__()
         self._proc = None
         self._frame = None
+        self._fd = None
         read_fd, write_fd = os.pipe()
-        try:
-            self._proc = subprocess.Popen(
-                [os.getenv("GST_PYTHON", "/usr/bin/python3"), str(_HELPER), str(write_fd)],
-                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                pass_fds=(write_fd,), bufsize=0)
-        finally:
-            os.close(write_fd)
         self._fd = read_fd
-        self._proc.stdin.write(source.encode() + b"\n")
-        self._proc.stdin.close()
-        if not self.grab():
-            self.release()
-            raise RuntimeError("no decoded video frame")
+        try:
+            try:
+                self._proc = subprocess.Popen(
+                    [os.getenv("GST_PYTHON", "/usr/bin/python3"), str(_HELPER), str(write_fd)],
+                    stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    pass_fds=(write_fd,), bufsize=0)
+            finally:
+                os.close(write_fd)
+            self._proc.stdin.write(source.encode() + b"\n")
+            self._proc.stdin.close()
+            if not self.grab():
+                raise RuntimeError("no decoded video frame")
+        except BaseException:
+            self.release()  # no leaked pipe fd or helper process on any failure
+            raise
         self._pending, self._frame = self._frame, None
 
     def _read(self, size, deadline):
@@ -97,7 +101,9 @@ class GstCapture(CaptureReader[NDArray[np.uint8]]):
         if proc is not None:
             proc.kill()
             proc.wait()
-            os.close(self._fd)
+        fd, self._fd = self._fd, None
+        if fd is not None:
+            os.close(fd)
 
 
 def open_capture(source):
