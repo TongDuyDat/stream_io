@@ -1,0 +1,122 @@
+"""GStreamer decode child: hardware decode -> BGR frames on a private pipe.
+
+Run with the system Python that has ``gi`` (``GST_PYTHON``), never imported by the app.
+stdin: one line = source URL (kept out of argv so ``ps`` cannot show credentials).
+Output (fd given by argv[1]): per frame ``<IIIf>`` width, height, row stride, fps, then stride*height bytes.
+C-library logging on fd 1/2 is discarded so it cannot corrupt the stream.
+"""
+import os
+import struct
+import sys
+from urllib.parse import unquote, urlsplit, urlunsplit
+
+import gi
+
+gi.require_version("Gst", "1.0")
+from gi.repository import GLib, Gst  # noqa: E402
+
+DECODE = os.environ.get("GST_DECODER", "qtic2vdec")
+CONVERT = os.environ.get("GST_CONVERTER", "qtivtransform")
+LATENCY = int(os.environ.get("GST_RTSP_LATENCY_MS", "200"))
+CHAINS = {  # codec -> parser; the decoder wants byte-stream, access-unit aligned input
+    "H264": ("rtph264depay", "h264parse", "video/x-h264"),
+    "H265": ("rtph265depay", "h265parse", "video/x-h265"),
+}
+
+
+def main():
+    out = os.fdopen(os.dup(int(sys.argv[1])), "wb", buffering=0)
+    url = sys.stdin.readline().strip()
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(devnull, 1)
+    os.dup2(devnull, 2)
+    Gst.init(None)
+    loop = GLib.MainLoop()
+    pipeline = Gst.Pipeline.new("capture")
+    rtsp = url.lower().startswith(("rtsp://", "rtsps://"))
+    if rtsp:
+        src = Gst.ElementFactory.make("rtspsrc", None)
+        # rtspsrc 1.16 does not percent-decode credentials embedded in the URL, so pass them as properties.
+        parts = urlsplit(url)
+        if parts.username is not None:
+            src.set_property("user-id", unquote(parts.username))
+            src.set_property("user-pw", unquote(parts.password or ""))
+            host = parts.hostname + (f":{parts.port}" if parts.port else "")
+            url = urlunsplit((parts.scheme, host, parts.path, parts.query, ""))
+        src.set_property("location", url)
+        src.set_property("protocols", "tcp")
+        src.set_property("latency", LATENCY)
+        src.set_property("timeout", 10_000_000)
+        pipeline.add(src)
+    else:
+        src = Gst.ElementFactory.make("filesrc", None)
+        src.set_property("location", url)
+        parse = Gst.ElementFactory.make("parsebin", None)
+        pipeline.add(src)
+        pipeline.add(parse)
+        src.link(parse)
+        src = parse
+
+    state = {"fps": 0.0}
+
+    def on_sample(sink):
+        sample = sink.emit("pull-sample")
+        if sample is None:
+            return Gst.FlowReturn.EOS
+        info = sample.get_caps().get_structure(0)
+        width, height = info.get_int("width")[1], info.get_int("height")[1]
+        ok, num, den = info.get_fraction("framerate")
+        if ok and den:
+            state["fps"] = num / den
+        buf = sample.get_buffer()
+        okm, mapped = buf.map(Gst.MapFlags.READ)
+        if not okm:
+            return Gst.FlowReturn.ERROR
+        try:
+            stride = mapped.size // height
+            out.write(struct.pack("<IIIf", width, height, stride, state["fps"]) + bytes(mapped.data[: stride * height]))
+        except (BrokenPipeError, OSError):
+            loop.quit()
+            return Gst.FlowReturn.ERROR
+        finally:
+            buf.unmap(mapped)
+        return Gst.FlowReturn.OK
+
+    def attach(pad, _data=None):
+        caps = pad.get_current_caps() or pad.query_caps(None)
+        info = caps.get_structure(0)
+        if info.get_string("media") not in (None, "video") or (not rtsp and not info.get_name().startswith("video/x-h26")):
+            return
+        if rtsp:
+            depay, parser, media = CHAINS.get((info.get_string("encoding-name") or "").upper(), (None,) * 3)
+        else:
+            depay, parser, media = None, None, info.get_name()
+        if rtsp and depay is None:
+            return
+        if not rtsp:
+            parser = "h265parse" if media.endswith("265") else "h264parse"
+        head = f"{depay} ! {parser} !" if rtsp else f"{parser} !"
+        desc = (f"{head} {media},stream-format=byte-stream,alignment=au ! {DECODE} ! {CONVERT} ! "
+                "video/x-raw,format=BGR ! appsink name=sink emit-signals=true max-buffers=2 drop=true sync=false")
+        sinkbin = Gst.parse_bin_from_description(desc, True)
+        pipeline.add(sinkbin)
+        sinkbin.sync_state_with_parent()
+        pad.link(sinkbin.get_static_pad("sink"))
+        sinkbin.get_by_name("sink").connect("new-sample", on_sample)
+
+    src.connect("pad-added", lambda _e, pad: attach(pad))
+    bus = pipeline.get_bus()
+    bus.add_signal_watch()
+    bus.connect("message::error", lambda *_: loop.quit())
+    bus.connect("message::eos", lambda *_: loop.quit())
+    if pipeline.set_state(Gst.State.PLAYING) == Gst.StateChangeReturn.FAILURE:
+        return 2
+    try:
+        loop.run()
+    finally:
+        pipeline.set_state(Gst.State.NULL)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "tcamera-stream-io"
 version = "0.2.0"
-description = "RTSP, video and webcam capture with OpenCV, FFmpeg CPU/NVDEC or DeepStream"
+description = "RTSP, video and webcam capture with OpenCV, FFmpeg CPU/NVDEC, GStreamer or DeepStream"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.21,<2", "opencv-python>=4.9"]

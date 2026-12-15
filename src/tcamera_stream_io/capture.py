@@ -4,11 +4,11 @@ import logging
 
 import cv2
 
-from . import ffmpeg, opencv
+from . import ffmpeg, gstreamer, opencv
 from .deepstream import DeepStreamCapture, DeepStreamUnavailableError
 
 logger = logging.getLogger(__name__)
-CAPTURE_BACKENDS = ("auto", "deepstream", "cv2", "ffmpeg", "ffmpeg_nvdec")
+CAPTURE_BACKENDS = ("auto", "deepstream", "cv2", "ffmpeg", "ffmpeg_nvdec", "gstreamer")
 
 
 def normalize_video_source(source: str | int | None) -> str | int | None:
@@ -24,7 +24,7 @@ def normalize_video_source(source: str | int | None) -> str | int | None:
 
 def open_video_capture(
     source: str | int | None, backend: str = "auto", *, gpu_frames: bool = False,
-) -> tuple[cv2.VideoCapture | DeepStreamCapture | ffmpeg.FFmpegCapture | None, str | int | None]:
+) -> tuple[cv2.VideoCapture | DeepStreamCapture | ffmpeg.FFmpegCapture | gstreamer.GstCapture | None, str | int | None]:
     """Return (capture or None, normalized source). Pass backend and GPU policy explicitly."""
     src = normalize_video_source(source)
     if src is None:
@@ -39,6 +39,11 @@ def open_video_capture(
             logger.error("FFmpeg capture requires a URL or file; use cv2 for webcam indices")
             return None, src
         return ffmpeg.open_capture(src, nvdec=mode == "ffmpeg_nvdec"), src
+    if mode == "gstreamer":
+        if isinstance(src, int):
+            logger.error("GStreamer capture requires a URL or file; use cv2 for webcam indices")
+            return None, src
+        return gstreamer.open_capture(src), src
     if isinstance(src, int) or mode == "cv2":
         return opencv.open_capture(src), src
 

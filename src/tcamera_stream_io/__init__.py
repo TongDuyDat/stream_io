@@ -6,4 +6,5 @@ from .capture import open_video_capture as open_video_capture
 from .deepstream import DeepStreamCapture as DeepStreamCapture
 from .deepstream import DeepStreamUnavailableError as DeepStreamUnavailableError
 from .ffmpeg import FFmpegCapture as FFmpegCapture
+from .gstreamer import GstCapture as GstCapture
 from .deepstream import NvmmFrame as NvmmFrame
