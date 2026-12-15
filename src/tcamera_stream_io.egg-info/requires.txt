@@ -1,5 +1,0 @@
-numpy<2,>=1.21
-opencv-python>=4.9
-
-[ffmpeg]
-av<18,>=17.0.1

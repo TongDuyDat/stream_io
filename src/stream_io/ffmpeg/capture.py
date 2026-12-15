@@ -119,7 +119,7 @@ def open_capture(source: str, *, nvdec: bool = False) -> FFmpegCapture | None:
     try:
         return FFmpegCapture(source, nvdec=nvdec)
     except ImportError:
-        logger.error("FFmpeg capture requires PyAV: install tcamera-stream-io[ffmpeg]")
+        logger.error("FFmpeg capture requires PyAV: install stream-io[ffmpeg]")
     except (OSError, RuntimeError, ValueError) as exc:
         # FFmpeg errors may contain the input URL and its credentials.
         mode = "ffmpeg_nvdec" if nvdec else "ffmpeg"

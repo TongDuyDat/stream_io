@@ -3,7 +3,7 @@ requires = ["setuptools>=61", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "tcamera-stream-io"
+name = "stream-io"
 version = "0.2.0"
 description = "RTSP, video and webcam capture with OpenCV, FFmpeg CPU/NVDEC, GStreamer or DeepStream"
 readme = "README.md"

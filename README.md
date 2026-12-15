@@ -1,4 +1,4 @@
-# tcamera-stream-io
+# stream-io
 
 Thư viện đọc RTSP, video file và webcam. Không phụ thuộc FastAPI, model nhận diện, watchdog hay cấu hình của ứng dụng gọi.
 
@@ -45,7 +45,7 @@ STREAM_IO_PYTHON=/usr/bin/python3.10 bash setup_runtime.sh install deepstream
 ## Sử dụng
 
 ```python
-from tcamera_stream_io import open_video_capture
+from stream_io import open_video_capture
 
 capture, _ = open_video_capture("video.mp4", backend="auto")
 if capture is None or not capture.isOpened():

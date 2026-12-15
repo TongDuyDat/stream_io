@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 import pytest
 
-from tcamera_stream_io import open_video_capture
+from stream_io import open_video_capture
 
 av = pytest.importorskip("av", minversion="17.0.1")
 WIDTH, HEIGHT = 194, 160  # NVDEC HEVC needs at least 144 rows; keep a padded BGR stride.

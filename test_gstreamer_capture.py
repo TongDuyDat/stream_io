@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from tcamera_stream_io import open_video_capture
+from stream_io import open_video_capture
 
 def _fds():
     return len(os.listdir("/proc/self/fd"))
@@ -43,7 +43,7 @@ def test_deepstream_decoder_selection_uses_portable_factory_api():
     gi = pytest.importorskip("gi")
     gi.require_version("Gst", "1.0")
     from gi.repository import Gst
-    from tcamera_stream_io import DeepStreamCapture
+    from stream_io import DeepStreamCapture
 
     Gst.init(None)
     sw = Gst.ElementFactory.find("avdec_h264")
