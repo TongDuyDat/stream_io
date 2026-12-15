@@ -2,8 +2,9 @@
 
 The decode runs in ``helper.py`` under the system Python (which owns the ``gi`` bindings), so the app venv
 needs no GStreamer bindings and the camera URL never appears in the process arguments. Frames arrive as owned,
-writable BGR arrays. Defaults suit Qualcomm boards (``qtic2vdec`` + ``qtivtransform``); override with
-``GST_DECODER`` / ``GST_CONVERTER`` / ``GST_PYTHON``.
+writable BGR arrays. The decoder/converter are the first installed of ``qtic2vdec``/``qtivtransform`` (Qualcomm),
+then ``avdec_h264``|``avdec_h265``/``videoconvert`` (CPU). Override with ``GST_DECODER`` (all codecs),
+``GST_DECODER_H265``, ``GST_CONVERTER`` and ``GST_PYTHON`` (interpreter that owns ``gi``).
 """
 import logging
 import os
@@ -28,6 +29,8 @@ _TIMEOUT = 10.0
 class GstCapture(CaptureReader[NDArray[np.uint8]]):
     def __init__(self, source: str) -> None:
         super().__init__()
+        if not source or any(c in source for c in "\r\n\0") or not source.strip():
+            raise RuntimeError("invalid source")  # one source per stdin line; never echo it (credentials)
         self._proc = None
         self._frame = None
         self._fd = None
@@ -94,6 +97,9 @@ class GstCapture(CaptureReader[NDArray[np.uint8]]):
 
     def set(self, prop: int, value: float) -> bool:
         return False
+
+    def __del__(self) -> None:
+        self.release()
 
     def release(self) -> None:
         self._frame = self._pending = None

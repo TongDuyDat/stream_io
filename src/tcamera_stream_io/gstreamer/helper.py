@@ -15,8 +15,12 @@ import gi
 gi.require_version("Gst", "1.0")
 from gi.repository import GLib, Gst  # noqa: E402
 
-DECODE = os.environ.get("GST_DECODER", "qtic2vdec")
-CONVERT = os.environ.get("GST_CONVERTER", "qtivtransform")
+def pick(env, *candidates):
+    """The env override if set, else the first installed element (hardware before CPU)."""
+    if os.environ.get(env):
+        return os.environ[env]
+    return next((c for c in candidates if Gst.ElementFactory.find(c)), candidates[-1])
+
 LATENCY = int(os.environ.get("GST_RTSP_LATENCY_MS", "200"))
 CHAINS = {  # codec -> parser; the decoder wants byte-stream, access-unit aligned input
     "H264": ("rtph264depay", "h264parse", "video/x-h264"),
@@ -31,6 +35,7 @@ def main():
     os.dup2(devnull, 1)
     os.dup2(devnull, 2)
     Gst.init(None)
+    convert = pick("GST_CONVERTER", "qtivtransform", "videoconvert")
     loop = GLib.MainLoop()
     pipeline = Gst.Pipeline.new("capture")
     rtsp = url.lower().startswith(("rtsp://", "rtsps://"))
@@ -96,7 +101,10 @@ def main():
         if not rtsp:
             parser = "h265parse" if media.endswith("265") else "h264parse"
         head = f"{depay} ! {parser} !" if rtsp else f"{parser} !"
-        desc = (f"{head} {media},stream-format=byte-stream,alignment=au ! {DECODE} ! {CONVERT} ! "
+        h265 = media.endswith("265")
+        decode = os.environ.get("GST_DECODER_H265") if h265 else None
+        decode = decode or pick("GST_DECODER", "qtic2vdec", "avdec_h265" if h265 else "avdec_h264")
+        desc = (f"{head} {media},stream-format=byte-stream,alignment=au ! {decode} ! {convert} ! "
                 "video/x-raw,format=BGR ! appsink name=sink emit-signals=true max-buffers=2 drop=true sync=false")
         sinkbin = Gst.parse_bin_from_description(desc, True)
         pipeline.add(sinkbin)
