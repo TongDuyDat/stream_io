@@ -2,12 +2,14 @@
 
 Run with the system Python that has ``gi`` (``GST_PYTHON``), never imported by the app.
 stdin: one line = source URL (kept out of argv so ``ps`` cannot show credentials).
-Output (fd given by argv[1]): per frame ``<IIIf>`` width, height, row stride, fps, then stride*height bytes.
+Output (fd given by argv[1]): per frame ``<IIIfd>`` width, height, row stride, fps, stream pts in ms (-1 = unknown),
+then stride*height bytes.
 C-library logging on fd 1/2 is discarded so it cannot corrupt the stream.
 """
 import os
 import struct
 import sys
+import threading
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 import gi
@@ -63,6 +65,26 @@ def main():
         src = parse
 
     state = {"fps": 0.0}
+    header = struct.Struct("<IIIfd")
+    # Live sources must never be paced by the consumer: a blocked write stalls the whole pipeline, RTSP data then
+    # queues in TCP/jitterbuffer (seconds of delay) or is dropped late (corrupt frames). Keep only the newest
+    # frame for a writer thread; files keep the blocking write so every frame is delivered.
+    slot = {"frame": None, "done": False}
+    ready = threading.Condition()
+
+    def write_frames():
+        while True:
+            with ready:
+                while slot["frame"] is None and not slot["done"]:
+                    ready.wait()
+                frame, slot["frame"] = slot["frame"], None
+            if frame is None:
+                return
+            try:
+                out.write(frame)
+            except (BrokenPipeError, OSError):
+                GLib.idle_add(loop.quit)
+                return
 
     def on_sample(sink):
         sample = sink.emit("pull-sample")
@@ -79,12 +101,23 @@ def main():
             return Gst.FlowReturn.ERROR
         try:
             stride = mapped.size // height
-            out.write(struct.pack("<IIIf", width, height, stride, state["fps"]) + bytes(mapped.data[: stride * height]))
+            frame = bytearray(header.size + stride * height)
+            pts = buf.pts
+            header.pack_into(frame, 0, width, height, stride, state["fps"],
+                             -1.0 if pts == Gst.CLOCK_TIME_NONE else pts / Gst.MSECOND)
+            frame[header.size:] = mapped.data[: stride * height]
+        finally:
+            buf.unmap(mapped)
+        if rtsp:
+            with ready:
+                slot["frame"] = frame  # replaces a frame the consumer has not taken yet
+                ready.notify()
+            return Gst.FlowReturn.OK
+        try:
+            out.write(frame)
         except (BrokenPipeError, OSError):
             loop.quit()
             return Gst.FlowReturn.ERROR
-        finally:
-            buf.unmap(mapped)
         return Gst.FlowReturn.OK
 
     def attach(pad, _data=None):
@@ -119,10 +152,16 @@ def main():
     bus.connect("message::eos", lambda *_: loop.quit())
     if pipeline.set_state(Gst.State.PLAYING) == Gst.StateChangeReturn.FAILURE:
         return 2
+    writer = threading.Thread(target=write_frames, daemon=True)
+    writer.start()
     try:
         loop.run()
     finally:
         pipeline.set_state(Gst.State.NULL)
+        with ready:
+            slot["done"] = True
+            ready.notify()
+        writer.join(timeout=1)
     return 0
 
 
