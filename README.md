@@ -58,7 +58,8 @@ finally:
     capture.release()
 ```
 
-- `backend="cv2"` dùng OpenCV/FFmpeg. `deepstream` yêu cầu NVDEC; `auto` fallback về OpenCV khi DeepStream không khả dụng. Dùng `cv2` hoặc `auto` cho webcam theo chỉ số.
+- `backend="auto"` thử lần lượt `deepstream` → `ffmpeg_nvdec` (GPU) → `gstreamer` → `ffmpeg` (CPU) → `cv2` và dùng backend đầu tiên mở được; nguồn mạng không kết nối TCP được (3 giây) thì trả `None` ngay, không thử backend nào. Webcam theo chỉ số luôn dùng `cv2`.
+- Chọn tên backend cụ thể thì chỉ chạy backend đó, không fallback. `deepstream` yêu cầu NVDEC; `ffmpeg_nvdec` không fallback CPU.
 - `backend="ffmpeg"` giải mã trên CPU qua PyAV. `backend="ffmpeg_nvdec"` yêu cầu NVIDIA NVDEC cho H.264 hoặc H.265/HEVC, không fallback CPU. Cài hai chế độ bằng `python -m pip install '.[ffmpeg]'`; không cần binary `ffmpeg`/`ffprobe` riêng. NVDEC cần driver và PyAV/FFmpeg có CUDA/NVDEC. Hai chế độ trả BGR trong RAM, giữ timestamp nguồn cho `CAP_PROP_POS_MSEC`, hỗ trợ RTSP qua TCP và rewind video file. `gpu_frames=True` chỉ áp dụng cho DeepStream; FFmpeg NVDEC không xuất zero-copy cho motion gate.
 - DeepStream cần SDK NVIDIA, các plugin `nvv4l2decoder` và `nvvideoconvert`, và `gi`/Gst/GstVideo trong đúng interpreter. Wheel không đóng gói SDK, plugin hay driver.
 - Để giữ frame trên thiết bị, dùng `backend="deepstream", gpu_frames=True` trên Linux x86_64/dGPU với PyTorch CUDA và `pyds` tương thích SDK. Khi đó `read()` trả `NvmmFrame`: dùng `with frame.rgba() as pixels:` để mượn tensor CUDA RGBA trên GPU 0, không copy sang RAM. Không dùng tensor sau khi thoát `with`. Dùng `frame.to_bgr()` khi thật sự cần NumPy BGR trên host.
