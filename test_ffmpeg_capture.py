@@ -77,7 +77,8 @@ def test_nvdec_rejects_software_frame_and_closes(monkeypatch, caplog):
     container = Mock()
     codec = SimpleNamespace(name="hevc", is_hwaccel=True)
     container.streams.video = [SimpleNamespace(codec_context=codec)]
-    container.decode.return_value = iter([SimpleNamespace(format=SimpleNamespace(name="yuv420p"))])
+    software = SimpleNamespace(format=SimpleNamespace(name="yuv420p"))
+    container.demux.return_value = iter([SimpleNamespace(size=1, is_keyframe=True, decode=lambda: [software])])
     opener = Mock(return_value=container)
     monkeypatch.setattr(av, "open", opener)
     assert open_video_capture("rtsp://user:secret@example.invalid/video", "ffmpeg_nvdec")[0] is None
@@ -90,3 +91,41 @@ def test_nvdec_rejects_software_frame_and_closes(monkeypatch, caplog):
 def test_ffmpeg_modes_reject_webcam_index():
     for mode in ("ffmpeg", "ffmpeg_nvdec"):
         assert open_video_capture("0", mode) == (None, 0)
+
+
+def _live_capture(monkeypatch, packets, now):
+    """A live capture holding undecoded packets given as (arrival time, is_keyframe)."""
+    import threading
+    from collections import deque
+
+    from stream_io.ffmpeg import capture as ffcap
+
+    cap = ffcap.FFmpegCapture.__new__(ffcap.FFmpegCapture)
+    cap._queue = deque((t, SimpleNamespace(is_keyframe=key, id=i)) for i, (t, key) in enumerate(packets))
+    cap._cond = threading.Condition()
+    cap._stopped = cap._flush = cap._need_key = False
+    cap._stream = Mock()
+    monkeypatch.setattr(ffcap.time, "monotonic", lambda: now)
+    return cap
+
+
+def test_live_backlog_skips_to_newest_keyframe(monkeypatch):
+    # Decoder fell 3 s behind: only the newest keyframe onward is worth decoding, and the decoder must be flushed.
+    cap = _live_capture(monkeypatch, [(97, True), (98, False), (99, True), (99.5, False), (100, False)], now=100)
+    packet = cap._next_packet()
+    assert packet.id == 2
+    cap._stream.codec_context.flush_buffers.assert_called_once()
+    assert cap._next_packet().id == 3
+
+
+def test_live_backlog_without_keyframe_waits_then_drops_all(monkeypatch):
+    fresh = _live_capture(monkeypatch, [(97, False), (98, False), (99, False)], now=100)
+    assert fresh._next_packet().id == 0  # no keyframe to jump to yet: keep decoding in order
+    fresh._stream.codec_context.flush_buffers.assert_not_called()
+
+    stuck = _live_capture(monkeypatch, [(90, False), (95, False), (99.9, False)], now=100)
+    stuck._stopped = True  # the source is gone: nothing more will arrive
+    assert stuck._next_packet() is None and not stuck._queue and stuck._need_key
+    stuck._queue.extend([(99.95, SimpleNamespace(is_keyframe=False, id=5)), (99.96, SimpleNamespace(is_keyframe=True, id=6))])
+    assert stuck._next_packet().id == 6  # delta frames cannot be decoded after the drop
+    assert not stuck._need_key

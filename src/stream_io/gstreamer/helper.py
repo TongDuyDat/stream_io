@@ -24,6 +24,8 @@ def pick(env, *candidates):
     return next((c for c in candidates if Gst.ElementFactory.find(c)), candidates[-1])
 
 LATENCY = int(os.environ.get("GST_RTSP_LATENCY_MS", "200"))
+MAX_BACKLOG_NS = int(float(os.environ.get("GST_MAX_BACKLOG_SECS", "1.0")) * Gst.SECOND)
+DRIFT = 0.001  # the baseline may creep up this fast so a slow clock skew is not mistaken for backlog
 CHAINS = {  # codec -> parser; the decoder wants byte-stream, access-unit aligned input
     "H264": ("rtph264depay", "h264parse", "video/x-h264"),
     "H265": ("rtph265depay", "h265parse", "video/x-h265"),
@@ -120,6 +122,24 @@ def main():
             return Gst.FlowReturn.ERROR
         return Gst.FlowReturn.OK
 
+    live = {"base": None, "at": 0, "need_key": False}
+
+    def drop_stale(_pad, info):
+        """A decoder slower than the stream blocks the socket read, so seconds queue up in TCP. Skip to a fresh keyframe."""
+        buf = info.get_buffer()
+        if buf.pts == Gst.CLOCK_TIME_NONE:
+            return Gst.PadProbeReturn.OK
+        now = pipeline.get_clock().get_time() - pipeline.get_base_time()
+        age = now - buf.pts
+        base = age if live["base"] is None else min(age, live["base"] + DRIFT * (now - live["at"]))
+        live["base"], live["at"] = base, now
+        stale = age - base > MAX_BACKLOG_NS
+        live["need_key"] = live["need_key"] or stale
+        if live["need_key"] and (stale or buf.has_flags(Gst.BufferFlags.DELTA_UNIT)):
+            return Gst.PadProbeReturn.DROP
+        live["need_key"] = False
+        return Gst.PadProbeReturn.OK
+
     def attach(pad, _data=None):
         caps = pad.get_current_caps() or pad.query_caps(None)
         info = caps.get_structure(0)
@@ -137,13 +157,15 @@ def main():
         h265 = media.endswith("265")
         decode = os.environ.get("GST_DECODER_H265") if h265 else None
         decode = decode or pick("GST_DECODER", "qtic2vdec", "avdec_h265" if h265 else "avdec_h264")
-        desc = (f"{head} {media},stream-format=byte-stream,alignment=au ! {decode} ! {convert} ! "
+        desc = (f"{head} {media},stream-format=byte-stream,alignment=au ! {decode} name=dec ! {convert} ! "
                 "video/x-raw,format=BGR ! appsink name=sink emit-signals=true max-buffers=2 drop=true sync=false")
         sinkbin = Gst.parse_bin_from_description(desc, True)
         pipeline.add(sinkbin)
         sinkbin.sync_state_with_parent()
         pad.link(sinkbin.get_static_pad("sink"))
         sinkbin.get_by_name("sink").connect("new-sample", on_sample)
+        if rtsp:
+            sinkbin.get_by_name("dec").get_static_pad("sink").add_probe(Gst.PadProbeType.BUFFER, drop_stale)
 
     src.connect("pad-added", lambda _e, pad: attach(pad))
     bus = pipeline.get_bus()

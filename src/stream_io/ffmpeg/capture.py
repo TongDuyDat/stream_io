@@ -1,5 +1,8 @@
 """FFmpeg capture via PyAV, with optional strict NVIDIA hardware decoding."""
 import logging
+import threading
+import time
+from collections import deque
 from urllib.parse import urlsplit
 
 import cv2
@@ -9,6 +12,11 @@ from numpy.typing import NDArray
 from ..base import CaptureReader
 
 logger = logging.getLogger(__name__)
+# Live data the consumer cannot keep up with is dropped (back to the newest keyframe) instead of queueing in TCP,
+# where it would show up as seconds of delay. Without any keyframe to jump to, drop everything after the hard limit.
+MAX_BACKLOG_SECS = 1.0
+HARD_BACKLOG_SECS = 5.0
+READ_TIMEOUT_SECS = 10.0
 
 
 class FFmpegCapture(CaptureReader[NDArray[np.uint8]]):
@@ -26,20 +34,29 @@ class FFmpegCapture(CaptureReader[NDArray[np.uint8]]):
         self._container = None
         self._frames = None
         self._frame = self._pending = None
+        self._reader = None
+        self._queue = deque()  # (arrival time, packet) not yet decoded; live sources only
+        self._cond = threading.Condition()
+        self._stopped = self._flush = self._need_key = False
         options = {"rtsp_transport": "tcp"} if scheme in ("rtsp", "rtsps") else None
         # Do not reuse PyTorch's primary CUDA context with different context flags.
         hwaccel = HWAccel(
             "cuda", allow_software_fallback=False, options={"primary_ctx": "0"}, is_hw_owned=True,
         ) if nvdec else None
         try:
-            self._container = av.open(source, options=options, timeout=(10.0, 10.0), hwaccel=hwaccel)
+            self._container = av.open(source, options=options, timeout=(READ_TIMEOUT_SECS, READ_TIMEOUT_SECS), hwaccel=hwaccel)
             if not self._container.streams.video:
                 raise RuntimeError("no video stream")
             self._stream = self._container.streams.video[0]
             codec = self._stream.codec_context
             if nvdec and (codec.name not in ("h264", "hevc") or not codec.is_hwaccel):
                 raise RuntimeError("NVDEC requires CUDA decoding of H.264 or HEVC")
-            self._frames = self._container.decode(self._stream)
+            if self._seekable:
+                self._frames = self._container.decode(self._stream)
+            else:
+                self._reader = threading.Thread(target=self._demux, args=(self._container,), daemon=True)
+                self._reader.start()
+                self._frames = self._decode_live()
             if not self.grab():
                 raise RuntimeError("no decoded video frame")
             # Verify format conversion too, and retain the first frame for the caller.
@@ -52,6 +69,70 @@ class FFmpegCapture(CaptureReader[NDArray[np.uint8]]):
         except Exception:
             self.release()
             raise
+
+    def _demux(self, container) -> None:
+        """Drain the socket at network speed; this thread owns the container and closes it."""
+        try:
+            for packet in container.demux(self._stream):
+                if packet.size == 0:
+                    continue
+                with self._cond:
+                    if self._stopped:
+                        break
+                    self._queue.append((time.monotonic(), packet))
+                    self._skip_stale()
+                    self._cond.notify()
+        except self._error as exc:
+            logger.warning("FFmpeg read failed (%s)", type(exc).__name__)
+        finally:
+            with self._cond:
+                self._stopped = True
+                self._cond.notify_all()
+            try:
+                container.close()
+            except self._error:
+                pass
+
+    def _skip_stale(self) -> None:
+        """Caller holds the lock."""
+        if not self._queue or time.monotonic() - self._queue[0][0] <= MAX_BACKLOG_SECS:
+            return
+        keys = [i for i, (_, packet) in enumerate(self._queue) if packet.is_keyframe]
+        if keys:
+            cut = keys[-1]
+        elif time.monotonic() - self._queue[0][0] > HARD_BACKLOG_SECS:
+            cut, self._need_key = len(self._queue), True
+        else:
+            return
+        for _ in range(cut):
+            self._queue.popleft()
+        self._flush = self._flush or cut > 0
+
+    def _next_packet(self):
+        deadline = time.monotonic() + READ_TIMEOUT_SECS
+        with self._cond:
+            while True:
+                self._skip_stale()
+                while self._queue:
+                    packet = self._queue.popleft()[1]
+                    if not self._need_key or packet.is_keyframe:
+                        self._need_key = False
+                        flush, self._flush = self._flush, False
+                        break
+                else:
+                    left = deadline - time.monotonic()
+                    if self._stopped or left <= 0:
+                        return None
+                    self._cond.wait(left)
+                    continue
+                break
+        if flush:
+            self._stream.codec_context.flush_buffers()
+        return packet
+
+    def _decode_live(self):
+        while (packet := self._next_packet()) is not None:
+            yield from packet.decode()
 
     def isOpened(self) -> bool:
         return self._container is not None
@@ -110,9 +191,16 @@ class FFmpegCapture(CaptureReader[NDArray[np.uint8]]):
 
     def release(self) -> None:
         self._frames = self._frame = self._pending = None
-        if self._container is not None:
-            container, self._container = self._container, None
+        container, self._container = self._container, None
+        if container is None:
+            return
+        if self._reader is None:
             container.close()
+        else:  # closing under the demux thread would crash FFmpeg; it closes the handle when it stops
+            with self._cond:
+                self._stopped = True
+                self._cond.notify_all()
+            self._reader.join(1.0)  # a reader stuck in a dead socket finishes on its own read timeout
 
 
 def open_capture(source: str, *, nvdec: bool = False) -> FFmpegCapture | None:
