@@ -51,3 +51,15 @@ def test_deepstream_decoder_selection_uses_portable_factory_api():
         pytest.skip("avdec_h264 not installed")
     assert DeepStreamCapture._select_decoder(None, None, None, sw) == 2  # software decoder skipped
     assert DeepStreamCapture._select_decoder(None, None, None, Gst.ElementFactory.find("h264parse")) == 0
+
+
+def test_helper_does_not_inherit_app_library_paths(monkeypatch):
+    from stream_io.gstreamer.capture import _helper_env
+
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/opt/conda/lib")
+    monkeypatch.setenv("PYTHONPATH", "/app")
+    monkeypatch.delenv("GST_LD_LIBRARY_PATH", raising=False)
+    env = _helper_env()
+    assert "LD_LIBRARY_PATH" not in env and "PYTHONPATH" not in env and "PATH" in env
+    monkeypatch.setenv("GST_LD_LIBRARY_PATH", "/opt/vendor/lib")
+    assert _helper_env()["LD_LIBRARY_PATH"] == "/opt/vendor/lib"

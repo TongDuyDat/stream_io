@@ -4,7 +4,8 @@ The decode runs in ``helper.py`` under the system Python (which owns the ``gi`` 
 needs no GStreamer bindings and the camera URL never appears in the process arguments. Frames arrive as owned,
 writable BGR arrays. The decoder/converter are the first installed of ``qtic2vdec``/``qtivtransform`` (Qualcomm),
 then ``avdec_h264``|``avdec_h265``/``videoconvert`` (CPU). Override with ``GST_DECODER`` (all codecs),
-``GST_DECODER_H265``, ``GST_CONVERTER`` and ``GST_PYTHON`` (interpreter that owns ``gi``).
+``GST_DECODER_H265``, ``GST_CONVERTER`` and ``GST_PYTHON`` (interpreter that owns ``gi``). The helper does not
+inherit the app's ``LD_LIBRARY_PATH``/``PYTHON*``; set ``GST_LD_LIBRARY_PATH`` if its GStreamer needs extra library paths.
 """
 import logging
 import os
@@ -24,6 +25,16 @@ logger = logging.getLogger(__name__)
 _HELPER = Path(__file__).with_name("helper.py")
 _HEADER = struct.Struct("<IIIf")
 _TIMEOUT = 10.0
+# The helper runs the *system* Python against system GStreamer. The app's library search paths (conda, pip CUDA)
+# can shadow system libs (e.g. a newer libexpat -> "undefined symbol: XML_SetHashSalt16Bytes"), so they never leak in.
+_APP_ONLY_ENV = ("LD_LIBRARY_PATH", "LD_PRELOAD", "PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV")
+
+
+def _helper_env() -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if k not in _APP_ONLY_ENV}
+    if "GST_LD_LIBRARY_PATH" in env:  # opt-in for boards whose vendor GStreamer plugins live outside the default path
+        env["LD_LIBRARY_PATH"] = env.pop("GST_LD_LIBRARY_PATH")
+    return env
 
 
 class GstCapture(CaptureReader[NDArray[np.uint8]]):
@@ -41,7 +52,7 @@ class GstCapture(CaptureReader[NDArray[np.uint8]]):
                 self._proc = subprocess.Popen(
                     [os.getenv("GST_PYTHON", "/usr/bin/python3"), str(_HELPER), str(write_fd)],
                     stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    pass_fds=(write_fd,), bufsize=0)
+                    pass_fds=(write_fd,), bufsize=0, env=_helper_env())
             finally:
                 os.close(write_fd)
             self._proc.stdin.write(source.encode() + b"\n")
