@@ -7,4 +7,5 @@ from .deepstream import DeepStreamCapture as DeepStreamCapture
 from .deepstream import DeepStreamUnavailableError as DeepStreamUnavailableError
 from .ffmpeg import FFmpegCapture as FFmpegCapture
 from .gstreamer import GstCapture as GstCapture
+from .timeline import CAP_PROP_NTP_MSEC as CAP_PROP_NTP_MSEC
 from .deepstream import NvmmFrame as NvmmFrame

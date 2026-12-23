@@ -4,6 +4,8 @@ from typing import Generic, TypeVar
 
 import cv2
 
+from .timeline import CAP_PROP_NTP_MSEC
+
 Frame = TypeVar("Frame")
 
 
@@ -13,6 +15,7 @@ class CaptureReader(ABC, Generic[Frame]):
         self._height: float = 0.0
         self._fps: float = 0.0
         self._pos_ms: float = 0.0
+        self._ntp_ms: float = 0.0
 
     @abstractmethod
     def isOpened(self) -> bool:
@@ -46,4 +49,6 @@ class CaptureReader(ABC, Generic[Frame]):
             return self._fps
         if prop == cv2.CAP_PROP_POS_MSEC:
             return self._pos_ms
+        if prop == CAP_PROP_NTP_MSEC:
+            return self._ntp_ms
         return 0.0

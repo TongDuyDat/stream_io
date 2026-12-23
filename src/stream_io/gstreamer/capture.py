@@ -23,7 +23,7 @@ from ..base import CaptureReader
 
 logger = logging.getLogger(__name__)
 _HELPER = Path(__file__).with_name("helper.py")
-_HEADER = struct.Struct("<IIIfd")
+_HEADER = struct.Struct("<IIIfdd")
 _TIMEOUT = 10.0
 # The helper runs the *system* Python against system GStreamer. The app's library search paths (conda, pip CUDA)
 # can shadow system libs (e.g. a newer libexpat -> "undefined symbol: XML_SetHashSalt16Bytes"), so they never leak in.
@@ -91,7 +91,7 @@ class GstCapture(CaptureReader[NDArray[np.uint8]]):
         if head is None:
             self.release()
             return False
-        width, height, stride, fps, pts_ms = _HEADER.unpack(head.tobytes())
+        width, height, stride, fps, pts_ms, self._ntp_ms = _HEADER.unpack(head.tobytes())
         data = self._read(stride * height, deadline)
         if data is None:
             self.release()

@@ -8,6 +8,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ..base import CaptureReader
+from ..timeline import RtcpClock
 from .errors import DeepStreamUnavailableError
 from .nvmm import NvmmFrame, load_nvmm_reader
 
@@ -46,6 +47,7 @@ class DeepStreamCapture(CaptureReader[NDArray[np.uint8] | NvmmFrame]):
         self._pending = None
         self._error = None
         self._opened = False
+        self._clock = None
         self._is_file = "://" not in source or source.startswith("file://")
         uri = Path(source).resolve().as_uri() if "://" not in source else source
         try:
@@ -107,9 +109,9 @@ class DeepStreamCapture(CaptureReader[NDArray[np.uint8] | NvmmFrame]):
             return 2
         return 0
 
-    @staticmethod
-    def _configure_source(_decode, source):
+    def _configure_source(self, _decode, source):
         if source.get_factory().get_name() == "rtspsrc":
+            self._clock = RtcpClock(self.Gst, source)
             source.set_property("protocols", 4)  # TCP; same transport on reconnect.
             source.set_property("tcp-timeout", 10_000_000)
             source.set_property("latency", 200)
@@ -146,7 +148,9 @@ class DeepStreamCapture(CaptureReader[NDArray[np.uint8] | NvmmFrame]):
         self._width, self._height = info.width, info.height
         self._fps = info.fps_n / info.fps_d if info.fps_d else 0.0
         pts = sample.get_buffer().pts
-        self._pos_ms = pts / self.Gst.MSECOND if pts != self.Gst.CLOCK_TIME_NONE else 0.0
+        known = pts != self.Gst.CLOCK_TIME_NONE
+        self._pos_ms = pts / self.Gst.MSECOND if known else 0.0
+        self._ntp_ms = self._clock.camera_ms(pts) if self._clock is not None and known else 0.0
         return info
 
     def isOpened(self):

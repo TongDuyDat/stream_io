@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "stream-io"
-version = "0.3.2"
+version = "0.4.0"
 description = "RTSP, video and webcam capture with OpenCV, FFmpeg CPU/NVDEC, GStreamer or DeepStream"
 readme = "README.md"
 requires-python = ">=3.10"

@@ -1,5 +1,6 @@
 """FFmpeg capture via PyAV, with optional strict NVIDIA hardware decoding."""
 import logging
+import struct
 import threading
 import time
 from collections import deque
@@ -10,6 +11,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ..base import CaptureReader
+from ..timeline import PtsClock
 
 logger = logging.getLogger(__name__)
 # Live data the consumer cannot keep up with is dropped (back to the newest keyframe) instead of queueing in TCP,
@@ -48,6 +50,7 @@ class FFmpegCapture(CaptureReader[NDArray[np.uint8]]):
             if not self._container.streams.video:
                 raise RuntimeError("no video stream")
             self._stream = self._container.streams.video[0]
+            self._clock = PtsClock(float(self._stream.time_base or 0) * 1000)
             codec = self._stream.codec_context
             if nvdec and (codec.name not in ("h264", "hevc") or not codec.is_hwaccel):
                 raise RuntimeError("NVDEC requires CUDA decoding of H.264 or HEVC")
@@ -132,6 +135,9 @@ class FFmpegCapture(CaptureReader[NDArray[np.uint8]]):
 
     def _decode_live(self):
         while (packet := self._next_packet()) is not None:
+            if packet.pts is not None and packet.has_sidedata("prft"):
+                # AVProducerReferenceTime.wallclock (us): FFmpeg's camera time from RTCP sender reports.
+                self._clock.add(packet.pts, struct.unpack_from("<q", bytes(packet.get_sidedata("prft")))[0] / 1000)
             yield from packet.decode()
 
     def isOpened(self) -> bool:
@@ -161,6 +167,7 @@ class FFmpegCapture(CaptureReader[NDArray[np.uint8]]):
         self._fps = float(self._stream.average_rate or 0)
         time_base = frame.time_base or self._stream.time_base
         self._pos_ms = float(frame.pts * time_base * 1000) if frame.pts is not None and time_base else 0.0
+        self._ntp_ms = self._clock.camera_ms(frame.pts)
         return True
 
     def retrieve(self) -> tuple[bool, NDArray[np.uint8] | None]:
@@ -185,7 +192,7 @@ class FFmpegCapture(CaptureReader[NDArray[np.uint8]]):
             logger.warning("FFmpeg rewind failed (%s)", type(exc).__name__)
             self.release()
             return False
-        self._pos_ms = 0.0
+        self._pos_ms = self._ntp_ms = 0.0
         self._frames = self._container.decode(self._stream)
         return True
 

@@ -2,8 +2,8 @@
 
 Run with the system Python that has ``gi`` (``GST_PYTHON``), never imported by the app.
 stdin: one line = source URL (kept out of argv so ``ps`` cannot show credentials).
-Output (fd given by argv[1]): per frame ``<IIIfd>`` width, height, row stride, fps, stream pts in ms (-1 = unknown),
-then stride*height bytes.
+Output (fd given by argv[1]): per frame ``<IIIfdd>`` width, height, row stride, fps, stream pts in ms (-1 = unknown),
+camera time in Unix ms (0 = unknown, see ``stream_io/timeline.py``), then stride*height bytes.
 C-library logging on fd 1/2 is discarded so it cannot corrupt the stream.
 """
 import os
@@ -16,6 +16,9 @@ import gi
 
 gi.require_version("Gst", "1.0")
 from gi.repository import GLib, Gst  # noqa: E402
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # stdlib-only stream_io/timeline.py
+from timeline import RtcpClock  # noqa: E402
 
 def pick(env, *candidates):
     """The env override if set, else the first installed element (hardware before CPU)."""
@@ -56,6 +59,7 @@ def main():
         src.set_property("protocols", "tcp")
         src.set_property("latency", LATENCY)
         src.set_property("timeout", 10_000_000)
+        clock = RtcpClock(Gst, src)
         pipeline.add(src)
     else:
         src = Gst.ElementFactory.make("filesrc", None)
@@ -65,9 +69,10 @@ def main():
         pipeline.add(parse)
         src.link(parse)
         src = parse
+        clock = None
 
     state = {"fps": 0.0}
-    header = struct.Struct("<IIIfd")
+    header = struct.Struct("<IIIfdd")
     # Live sources must never be paced by the consumer: a blocked write stalls the whole pipeline, RTSP data then
     # queues in TCP/jitterbuffer (seconds of delay) or is dropped late (corrupt frames). Keep only the newest
     # frame for a writer thread; files keep the blocking write so every frame is delivered.
@@ -105,8 +110,9 @@ def main():
             stride = mapped.size // height
             frame = bytearray(header.size + stride * height)
             pts = buf.pts
-            header.pack_into(frame, 0, width, height, stride, state["fps"],
-                             -1.0 if pts == Gst.CLOCK_TIME_NONE else pts / Gst.MSECOND)
+            known = pts != Gst.CLOCK_TIME_NONE
+            header.pack_into(frame, 0, width, height, stride, state["fps"], pts / Gst.MSECOND if known else -1.0,
+                             clock.camera_ms(pts) if clock is not None and known else 0.0)
             frame[header.size:] = mapped.data[: stride * height]
         finally:
             buf.unmap(mapped)

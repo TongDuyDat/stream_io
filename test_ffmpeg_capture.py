@@ -76,9 +76,9 @@ def test_capture_keeps_color_pts_and_rewinds(tmp_path, codec, backend):
 def test_nvdec_rejects_software_frame_and_closes(monkeypatch, caplog):
     container = Mock()
     codec = SimpleNamespace(name="hevc", is_hwaccel=True)
-    container.streams.video = [SimpleNamespace(codec_context=codec)]
+    container.streams.video = [SimpleNamespace(codec_context=codec, time_base=None)]
     software = SimpleNamespace(format=SimpleNamespace(name="yuv420p"))
-    container.demux.return_value = iter([SimpleNamespace(size=1, is_keyframe=True, decode=lambda: [software])])
+    container.demux.return_value = iter([SimpleNamespace(size=1, is_keyframe=True, pts=None, decode=lambda: [software])])
     opener = Mock(return_value=container)
     monkeypatch.setattr(av, "open", opener)
     assert open_video_capture("rtsp://user:secret@example.invalid/video", "ffmpeg_nvdec")[0] is None
